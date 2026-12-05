@@ -1,12 +1,13 @@
 package com.warwa.seamlessportals.mixin.client;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SkyRenderer;
-import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -29,52 +30,77 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * FBO, corrupting the destination (nether) FBO's above-horizon region with
  * overworld sky.
  *
- * <p>That is the "curtain that follows the eye level": proven by glReadPixels —
- * the secondary FBO's color texture (same GL id) is all-nether right after the
- * dest render (DIAG-FBO) but, at composite time (DIAG-FBO2), its UPPER bands are
- * full-screen-width overworld-sky blue while the lower bands stay nether — exactly
- * the overworld sky/terrain horizon. It only appears once a renderer has been used
- * for both dimensions ("this wasn't always here") and only for an overworld source
- * (a nether source has no sky disc, {@code skybox == NONE}).
+ * <p>Fix: every color/depth texture read in {@code render} is taken from the
+ * CURRENT {@code mc.gameRenderer.mainRenderTarget()} instead of the stale
+ * captured one. During a dest render that is the secondary FBO (correct — the
+ * dest sky belongs in the FBO); during the main render it is the real window
+ * target (correct — fixes the leak). Vanilla single-target rendering is
+ * unaffected (current == captured).
  *
- * <p>Fix: every read of {@code SkyRenderer.renderTarget} in the rendering methods
- * returns the CURRENT {@code mc.gameRenderer.mainRenderTarget()} instead of the
- * stale captured one. During a dest render that is the secondary FBO (correct —
- * the dest sky belongs in the FBO); during the main render it is the real window
- * target (correct — fixes the leak). Vanilla single-target rendering is unaffected
- * (current == captured).
+ * <p>26.3 hook point: the captured-target hazard is unchanged — SkyRenderer still
+ * stores the RenderTarget it was constructed with — but WHERE it is read moved.
+ * 26.2's part methods each opened their own pass on {@code this.renderTarget};
+ * 26.3 opens ONE "Sky" pass in {@code render(GpuBufferSlice, SkyRenderState)}
+ * from {@code this.renderTarget.getColorTextureView()} /
+ * {@code getDepthTextureView()}. The redirect therefore targets those two
+ * INVOKEs, not the {@code renderTarget} GETFIELD.
+ *
+ * <p>Why not redirect the GETFIELD (as earlier builds did): a dynamic-resolution
+ * mod (hydrogen 1.2.0's {@code SkyRendererTargetMixin}) also redirects that
+ * GETFIELD, and two {@code @Redirect}s on one instruction do not coexist — Mixin
+ * keeps the first and skips the other, and the skipped required redirect aborts
+ * the launch ({@code InjectionError: hydrogen$scaledTarget}). Redirecting the
+ * texture reads leaves the field instruction to the other mod; its handler runs
+ * first and this handler receives the target it returned. When that target is
+ * still our captured field (no substitution, e.g. DRS off) the current render
+ * target is substituted exactly as before; when another mod substituted its own
+ * target, that target is kept untouched.
  */
 @Mixin(SkyRenderer.class)
 public abstract class SkyRendererTargetMixin {
 
     @Shadow @Final private RenderTarget renderTarget;
 
-    // 26.3: the captured-target hazard is unchanged — SkyRenderer still stores the RenderTarget it was constructed with
-    // (mc263-ref SkyRenderer.java:66,79-81) — but WHERE it is read moved. 26.2's eight part methods each opened their OWN
-    // pass on this.renderTarget (two GETFIELDs apiece = the 16 matches this redirect had). 26.3 opens ONE "Sky" pass in
-    // render(GpuBufferSlice, SkyRenderState) and hands it to every part (:132-161; the parts now take a RenderPass, :163-309,
-    // and no longer touch the field). javap 26.3: the ONLY renderTarget GETFIELDs in the class are offsets 5 and 13 of
-    // render(..) — getColorTextureView / getDepthTextureView (:134-135). Redirecting those two is the same fix on the same
-    // reads: every sky draw lands in the CURRENT main target. (Probe note: skyDrawsThisFrame / portalSkyDrawsThisFrame now
-    // advance by 2 per sky RENDER instead of 2 per sky PART; TeleportFlashProbe only logs them, and 0 still = "sky skipped".)
     @Redirect(
         method = "render(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V",
         at = @At(
-            value = "FIELD",
-            target = "Lnet/minecraft/client/renderer/SkyRenderer;renderTarget:Lcom/mojang/blaze3d/pipeline/RenderTarget;",
-            opcode = Opcodes.GETFIELD
+            value = "INVOKE",
+            target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;getColorTextureView()Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
         )
     )
-    private RenderTarget seamlessportals$useCurrentMainTarget(SkyRenderer instance) {
+    private GpuTextureView seamlessportals$useCurrentMainTargetColor(RenderTarget target) {
+        return seamlessportals$resolveTarget(target).getColorTextureView();
+    }
+
+    @Redirect(
+        method = "render(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V",
+        at = @At(
+            value = "INVOKE",
+            target = "Lcom/mojang/blaze3d/pipeline/RenderTarget;getDepthTextureView()Lcom/mojang/renderpearl/api/textures/GpuTextureView;"
+        )
+    )
+    private GpuTextureView seamlessportals$useCurrentMainTargetDepth(RenderTarget target) {
+        return seamlessportals$resolveTarget(target).getDepthTextureView();
+    }
+
+    /**
+     * Resolves the target a sky texture read should use and runs the per-frame probe
+     * accounting (count + up to 2 distinct target identities, sampled + reset by
+     * TeleportFlashProbe.onFrameEnd). Called twice per sky render (color + depth), the
+     * same cadence the earlier GETFIELD redirect had. Plain int writes, no allocation,
+     * no logging — safe on every sky draw.
+     */
+    @Unique
+    private RenderTarget seamlessportals$resolveTarget(RenderTarget target) {
         Minecraft mc = Minecraft.getInstance();
         RenderTarget current = mc.gameRenderer != null ? mc.gameRenderer.mainRenderTarget() : null;
-        RenderTarget resolved = current != null ? current : this.renderTarget;
-        // S14.45 flash kit: per-frame sky-draw accounting (count + up to 2 distinct target
-        // identities), sampled + reset by TeleportFlashProbe.onFrameEnd. Plain int writes, no
-        // allocation, no logging — safe on every sky draw. Kit-verify fold (wf_a144117b-011):
-        // MAIN vs PORTAL-pass draws counted separately — under flag-ON stencil-direct BOTH
-        // resolve the same main target, so target hashes cannot disambiguate and a portal
-        // sky draw would mask a main-sky-skip frame in a combined count.
+        // target == this.renderTarget means the field read was not substituted by another mod, so
+        // this is the stale capture; use the target in effect for this pass. Any other identity was
+        // deliberately produced by another mod's redirect (hydrogen's DRS target) — keep it.
+        RenderTarget resolved = (target == this.renderTarget && current != null) ? current : target;
+        // Kit-verify fold (wf_a144117b-011): MAIN vs PORTAL-pass draws counted separately — under
+        // flag-ON stencil-direct BOTH resolve the same main target, so target hashes cannot
+        // disambiguate and a portal sky draw would mask a main-sky-skip frame in a combined count.
         if (qouteall.imm_ptl.core.render.context_management.WorldRenderInfo.isRendering()) {
             qouteall.imm_ptl.core.render.TeleportFlashProbe.portalSkyDrawsThisFrame++;
         }

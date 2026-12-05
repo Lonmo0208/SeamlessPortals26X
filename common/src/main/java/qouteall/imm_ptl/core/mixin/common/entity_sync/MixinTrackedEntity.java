@@ -36,7 +36,12 @@ import java.util.Set;
 
 //NOTE must redirect all packets about entities
 @SuppressWarnings({"JavadocReference", "resource"})
-@Mixin(ChunkMap.TrackedEntity.class)
+// 999, not the default 1000: the @Overwrite below replaces TrackedEntity#updatePlayer, and Mixin
+// refuses to prepare ANY injector into a method "merged by" a mixin whose priority is not strictly
+// lower than the injector's own (InjectionPoint.checkPriority(merged, injector) == merged < injector).
+// A default-priority mod injector on updatePlayer (unbound's ShipTrackingMixin @WrapOperations) was
+// therefore rejected at transform time and took the whole integrated server down on player spawn.
+@Mixin(value = ChunkMap.TrackedEntity.class, priority = 999)
 public abstract class MixinTrackedEntity implements IETrackedEntity {
     @Shadow
     @Final
@@ -44,6 +49,10 @@ public abstract class MixinTrackedEntity implements IETrackedEntity {
     @Shadow
     @Final
     private Entity entity;
+    /** The outer ChunkMap instance (javac synthetic field); needed for the updatePlayer anchors. */
+    @Shadow
+    @Final
+    private ChunkMap this$0;
 
     @Shadow
     public abstract void broadcastRemoved();
@@ -151,8 +160,24 @@ public abstract class MixinTrackedEntity implements IETrackedEntity {
      */
     @Overwrite
     public void updatePlayer(ServerPlayer player) {
-        // nothing
+        // nothing (IP owns tracking - see the javadoc above)
+        //
+        // ANCHOR SHIM: other mods wrap instructions that the vanilla body contains. unbound's
+        // ShipTrackingMixin @WrapOperation's ChunkMap.isChunkTracked(ServerPlayer,int,int)Z and
+        // Math.min(II)I, both required; an empty body leaves them 0/1 targets and the whole
+        // integrated server dies on player spawn. The instructions below are compiled into the
+        // method so MixinExtras can resolve those wraps, but the branch is never taken: IP keeps
+        // owning visibility, and the wraps' return values are intentionally discarded.
+        if (SEAMLESS_UPDATE_PLAYER_ANCHORS) {
+            this$0.isChunkTracked(player, player.getBlockX(), player.getBlockZ());
+            Math.min(player.getId(), 0);
+        }
     }
+
+    /** Never true by default; a runtime (non-constant) read so javac keeps the anchor branch. */
+    @Unique
+    private static final boolean SEAMLESS_UPDATE_PLAYER_ANCHORS =
+        Boolean.getBoolean("seamlessportals.updatePlayerAnchors");
 
     /**
      * @author qouteall

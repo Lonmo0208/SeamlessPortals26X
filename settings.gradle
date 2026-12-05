@@ -1,5 +1,9 @@
 pluginManagement {
     repositories {
+        maven {
+            name = 'NeoForge'
+            url = uri('https://lonmo0208.github.io/Neofobric/')
+        }
         gradlePluginPortal()
         mavenCentral()
         exclusiveContent {

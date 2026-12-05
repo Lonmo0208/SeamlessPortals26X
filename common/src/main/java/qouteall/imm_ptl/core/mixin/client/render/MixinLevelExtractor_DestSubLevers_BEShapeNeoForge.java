@@ -6,7 +6,6 @@ import net.minecraft.client.Camera;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
-import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import qouteall.imm_ptl.core.IPGlobal;
@@ -17,10 +16,14 @@ import qouteall.imm_ptl.core.render.SecondaryWorldRenderCore;
  * {@code extractVisibleBlockEntities} dest-pass skip lever — see
  * {@link MixinLevelExtractor_DestSubLevers_BEShapeVanilla} for the split rationale.
  *
- * <p>NeoForge's {@code LevelExtractor.extract} calls the patched 4-arg
+ * <p>Historically NeoForge's {@code LevelExtractor.extract} called a patched 4-arg
  * {@code extractVisibleBlockEntities(Camera, float, LevelRenderState, @Nullable Frustum)}
- * (NF LevelExtractor.java:176/:281). {@code SeamlessMixinConfigPlugin} applies this variant
- * only when NeoForge's FML is present ({@code NEOFORGE_ONLY_MIXINS}).
+ * (NF LevelExtractor.java:176/:281). On the 26.3.0.125 line that overload is gone again:
+ * the shipped {@code minecraft-client-patched-26.3.0.125} jar (and the userdev source
+ * patch, where the cull frustum is a LOCAL inside the method) call the vanilla 3-arg
+ * descriptor. This variant therefore wraps the 3-arg call — the one the NeoForge runtime
+ * actually contains. {@code SeamlessMixinConfigPlugin} applies this variant only when
+ * NeoForge's FML is present ({@code NEOFORGE_ONLY_MIXINS}).
  */
 @Mixin(LevelExtractor.class)
 public class MixinLevelExtractor_DestSubLevers_BEShapeNeoForge {
@@ -31,17 +34,16 @@ public class MixinLevelExtractor_DestSubLevers_BEShapeNeoForge {
             value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/extract/LevelExtractor;extractVisibleBlockEntities"
                 + "(Lnet/minecraft/client/Camera;F"
-                + "Lnet/minecraft/client/renderer/state/level/LevelRenderState;"
-                + "Lnet/minecraft/client/renderer/culling/Frustum;)V"
+                + "Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V"
         )
     )
     private void ip_leverExtractBlockEntities(
         LevelExtractor instance, Camera camera, float deltaPartialTick, LevelRenderState output,
-        @Nullable Frustum cullFrustum, Operation<Void> original
+        Operation<Void> original
     ) {
         if (SecondaryWorldRenderCore.isDestExtracting && IPGlobal.debugSkipExtractBlockEntities) {
             return;
         }
-        original.call(instance, camera, deltaPartialTick, output, cullFrustum);
+        original.call(instance, camera, deltaPartialTick, output);
     }
 }

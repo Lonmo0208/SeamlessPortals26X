@@ -28,10 +28,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * instead of Sodium's captured value.
  *
  * <p>{@code @Pseudo} because the target class only exists at runtime
- * when Sodium is installed. Mixin gracefully no-ops the mixin when the
- * target is absent (no compile dep on Sodium).
+ * when Sodium is installed. {@code @Pseudo} only covers a missing target
+ * CLASS, not a missing METHOD: {@code sodium$getFogParameters} is added to
+ * GameRenderer by Sodium's own mixin at transform time, so it is invisible to
+ * the IDE (MixinAnnotationTarget + UnresolvedMixinReference) and Mixin would
+ * fail the apply with "Cannot resolve method ... in target class" when Sodium
+ * is absent. The runtime half of that is handled by
+ * {@code SeamlessMixinConfigPlugin} (SODIUM_REQUIRED_MIXINS); the IDE half is
+ * the suppression below — a false positive, the method genuinely is not on the
+ * compile classpath.
  */
 @Pseudo
+@SuppressWarnings({"MixinAnnotationTarget", "UnresolvedMixinReference", "InvalidMemberReference"})
 @Mixin(net.minecraft.client.renderer.GameRenderer.class)
 public abstract class SodiumFogOverrideMixin {
 

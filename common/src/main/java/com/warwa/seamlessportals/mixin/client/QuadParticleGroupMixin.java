@@ -82,7 +82,11 @@ public abstract class QuadParticleGroupMixin {
             value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/culling/Frustum;pointInFrustum(DDD)Z"
         ),
-        require = 1
+        // Optional on purpose: Mixin allows ONE redirect per invocation, and several mods
+        // (polytone, hydrogen's particle mixin) redirect this same pointInFrustum call. If one of
+        // them lands first this cull is skipped - a cosmetic loss - instead of aborting the launch
+        // with an InjectionError when this side is the skipped required one.
+        require = 0
     )
     private boolean seamlessportals$cullBehindPortal(
             Frustum frustum, double x, double y, double z) {

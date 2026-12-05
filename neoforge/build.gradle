@@ -118,6 +118,10 @@ tasks.withType(JavaExec).configureEach {
 }
 
 repositories {
+    maven {
+        name = 'NeoForge'
+        url = uri('https://lonmo0208.github.io/Neofobric/')
+    }
     // S19-E lineage: real Sodium + Iris from the Modrinth maven (empty POMs, no transitives).
     maven {
         name = 'Modrinth'

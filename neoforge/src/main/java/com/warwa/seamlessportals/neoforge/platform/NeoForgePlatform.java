@@ -20,7 +20,7 @@ import net.neoforged.neoforge.event.TagsUpdatedEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
-import net.neoforged.neoforge.registries.DataPackRegistryEvent;
+import net.neoforged.neoforge.registries.NewDatapackRegistryEvent;
 import net.neoforged.neoforge.registries.RegisterEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import net.neoforged.neoforgespi.language.IModInfo;
@@ -38,7 +38,7 @@ import java.util.function.Consumer;
  * NF-PARITY W8 (2026-08-25): the NeoForge binding of {@link Platform}. Game-bus events
  * register immediately (legal at any time on NeoForge); the two REGISTRY hooks queue into
  * the static lists below and are drained by {@code SeamlessPortalsModNeoForge}'s mod-bus
- * listeners ({@link #drainDataPackRegistries} at {@code DataPackRegistryEvent.NewRegistry},
+ * listeners ({@link #drainDataPackRegistries} at {@code NewDatapackRegistryEvent},
  * {@link #drainArgumentTypeRegistrations} at {@code RegisterEvent} for
  * {@code COMMAND_ARGUMENT_TYPE}) — callers therefore must invoke them during init, before
  * those windows fire, which both loaders' init sequences already guarantee.
@@ -50,13 +50,13 @@ public class NeoForgePlatform implements Platform {
 
     // ==== mod-bus queues (drained by SeamlessPortalsModNeoForge) ====
 
-    private static final List<Consumer<DataPackRegistryEvent.NewRegistry>>
+    private static final List<Consumer<NewDatapackRegistryEvent>>
         PENDING_DATAPACK_REGISTRIES = new ArrayList<>();
     private static final List<Consumer<RegisterEvent>>
         PENDING_ARGUMENT_TYPES = new ArrayList<>();
 
-    /** Called from the mod-bus {@code DataPackRegistryEvent.NewRegistry} listener. */
-    public static void drainDataPackRegistries(DataPackRegistryEvent.NewRegistry event) {
+    /** Called from the mod-bus {@code NewDatapackRegistryEvent} listener. */
+    public static void drainDataPackRegistries(NewDatapackRegistryEvent event) {
         PENDING_DATAPACK_REGISTRIES.forEach(reg -> reg.accept(event));
     }
 
@@ -170,8 +170,13 @@ public class NeoForgePlatform implements Platform {
 
     @Override
     public <T> void registerDataPackRegistry(ResourceKey<Registry<T>> key, Codec<T> codec) {
-        // Queued: NewRegistry is a MOD-BUS event; the mod class drains at the right window.
-        PENDING_DATAPACK_REGISTRIES.add(event -> event.dataPackRegistry(key, codec));
+        // Queued: NewDatapackRegistryEvent is a MOD-BUS event; the mod class drains at the right window.
+        // 26.3 API note: the old DataPackRegistryEvent.NewRegistry#dataPackRegistry(key, codec) was
+        // replaced by NewDatapackRegistryEvent#worldRegistry(key, codec, networkCodec). The two-arg
+        // old form was synced to clients, so networkCodec = codec (the mod's portal-gen registries are
+        // read client-side too). Use worldRegistry, not reloadableRegistry: these are loaded once at
+        // server startup, matching the old datapack-registry lifecycle.
+        PENDING_DATAPACK_REGISTRIES.add(event -> event.worldRegistry(key, codec, codec));
     }
 
     @Override

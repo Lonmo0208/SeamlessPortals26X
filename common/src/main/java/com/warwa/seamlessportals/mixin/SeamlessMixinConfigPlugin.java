@@ -44,6 +44,19 @@ public class SeamlessMixinConfigPlugin implements IMixinConfigPlugin {
     );
 
     /**
+     * Mixins that only work when Sodium is present. {@code SodiumFogOverrideMixin} injects into
+     * {@code sodium$getFogParameters} — a method Sodium's own {@code GameRendererMixin} adds to
+     * {@code GameRenderer} at transform time. Without Sodium (or with Sodium's mixin set disabled)
+     * that method does not exist, and Mixin fails the apply with "Cannot resolve method
+     * 'sodium$getFogParameters' in target class" even though the injection is {@code require = 0}
+     * (require only governs injection-point matches, not target-method resolution). Skipping the
+     * mixin at the config-plugin level is the only clean no-op.
+     */
+    private static final Set<String> SODIUM_REQUIRED_MIXINS = Set.of(
+        "com.warwa.seamlessportals.mixin.client.compat.SodiumFogOverrideMixin"
+    );
+
+    /**
      * WEAVE-LEVEL EXCLUSIVITY (D3 extension, S13 first-light attempt 3): block-era mixins that
      * COLLIDE at the bytecode level with a registered IP mixin on the same injection site
      * (two {@code @Redirect}s on one instruction = Mixin skips the second and its
@@ -326,6 +339,11 @@ public class SeamlessMixinConfigPlugin implements IMixinConfigPlugin {
         if (isSodiumPresent() && SODIUM_INCOMPATIBLE_MIXINS.contains(mixinClassName)) {
             System.out.println("[SEAMLESS COMPAT] Skipping mixin " + mixinClassName
                 + " (incompatible with Sodium)");
+            return false;
+        }
+        if (!isSodiumPresent() && SODIUM_REQUIRED_MIXINS.contains(mixinClassName)) {
+            System.out.println("[SEAMLESS COMPAT] Skipping mixin " + mixinClassName
+                + " (requires Sodium)");
             return false;
         }
         return true;
