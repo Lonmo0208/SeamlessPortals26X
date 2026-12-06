@@ -88,7 +88,8 @@ dependencies {
     // runClientSodium run config). Empty POMs (no transitives). Remap-free build → plain
     // compileOnly, never modCompileOnly.
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
-    compileOnly "maven.modrinth:iris:${project.iris_version}"
+    compileOnly files(project.local_iris_fabric)
+    compileOnly files(project.local_voxy)
 
     // S19-E OPT-IN runtime scoping. By default sodium/iris are compile-only and never load;
     // pass a property to add them to the runtime for a live compat test:
@@ -104,7 +105,7 @@ dependencies {
     }
     if (project.hasProperty('irisRuntime')) {
         runtimeOnly "maven.modrinth:sodium:${project.sodium_version}"
-        runtimeOnly "maven.modrinth:iris:${project.iris_version}"
+        runtimeOnly files(project.local_iris_fabric)
     }
 }
 
@@ -1618,7 +1619,7 @@ if (providers.gradleProperty('enable_quilt_run').getOrElse('false') == 'true') {
         // that is what goes in — the same two artifacts the :fabric module already compiles against.
         if (providers.gradleProperty('quilt_with_sodium_iris').getOrElse('false') == 'true') {
             quiltSmokeMods "maven.modrinth:sodium:${project.sodium_version}"
-            quiltSmokeMods "maven.modrinth:iris:${project.iris_version}"
+            quiltSmokeMods files(project.local_iris_fabric)
         }
     }
 

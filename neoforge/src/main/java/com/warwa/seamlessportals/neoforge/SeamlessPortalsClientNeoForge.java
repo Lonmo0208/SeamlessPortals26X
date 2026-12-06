@@ -91,6 +91,17 @@ public class SeamlessPortalsClientNeoForge {
         // per tick when empty.
         NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) ->
             com.warwa.seamlessportals.passthrough.SeamOccupancyClient.flushPendingTick());
+        // ★ VOXY (2026-12-06, round 5): the deferred main-renderer Voxy rebuild must run on EVERY
+        // client tick in BOTH driver families — the tickRemoteWorlds pump that hosts it lives only
+        // in the flag-OFF branch below, and the flag-ON driver (the default) never reaches it, which
+        // left the main dimension with no Voxy LOD after the first portal crossing. Unconditional,
+        // above the flag branch (same placement rationale as the seam-occupancy flush driver).
+        NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
+            com.warwa.seamlessportals.client.PortalWorldManager.tickDeferredVoxyResume();
+            // ROUND 7: create/keep the DEST renderer's Voxy system so the portal window shows the
+            // destination dimension's LOD (Iris path only; expires when the portal stops rendering).
+            com.warwa.seamlessportals.compat.VoxyCompat.tickDestLod();
+        });
 
         if (SeamlessPortalsConfig.isEntityPortals()) {
             // ===== WIRE 3: flag-ON render DISPATCH ========================================
@@ -116,6 +127,20 @@ public class SeamlessPortalsClientNeoForge {
                     return;
                 }
                 Minecraft client = Minecraft.getInstance();
+                // 26.3 TEARDOWN GUARD (crash fix 2026-12-06): the AfterTranslucentBlocks stage can
+                // still fire for a last frame while the world is being torn down — mc.level is
+                // already null and GameRenderer has cleared its main camera. Rendering portals in
+                // that state drives a dest extract whose Fabric extraction context is prepared
+                // from gameRenderer.mainCamera() (fabric-rendering-v1 LevelExtractorMixin), so
+                // LevelExtractionContext.camera() is null and every AfterBlockOutlineExtraction
+                // listener that dereferences it NPEs (AccurateBlockPlacement-Reborn crashed the
+                // game exactly this way right after "Client exit world"). No world / no camera
+                // means no portal can be visible: bail before touching any render state.
+                if (client.level == null || client.gameRenderer.mainCamera() == null) {
+                    com.warwa.seamlessportals.render.TpXdimFrameCensus
+                        .noteF1Driver("skipped-teardown");
+                    return;
+                }
                 // Defensive copy — FrontClipping/ViewAreaRenderer must not mutate the live
                 // cameraRenderState matrix (same read + copy as the Fabric driver).
                 Matrix4f modelView = new Matrix4f(

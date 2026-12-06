@@ -122,6 +122,10 @@ public class RendererUsingStencil extends PortalRenderer {
 
     @Override
     public void onBeforeTranslucentRendering(Matrix4f modelView) {
+        // TEMPORARY DIAG (2026-12-06): one line/s with -Dseamlessportals.voxyDiag=true.
+        com.warwa.seamlessportals.compat.VoxyCompat.diagTick();
+        // ROUND 6: self-heal a main Voxy system left bound to a destroyed Iris pipeline.
+        com.warwa.seamlessportals.compat.VoxyCompat.reconcileMainSystem();
         doPortalRendering(modelView);
     }
 

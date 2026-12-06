@@ -498,6 +498,29 @@ public final class SeamlessClientTeleport {
             "[SEAMLESS DIAG #{}] PRE-swap: oldRenderer({}).visibleSections={}, promoted({}).visibleSections={}",
             swapId, oldDim.identifier(), oldVSBefore, destDim.identifier(), newVSBefore);
 
+        // ★ VOXY SUSPEND (2026-12-06, round 2): silence Voxy BEFORE the swap installs anything.
+        // The swap triggers LevelExtractor.allChanged() paths, and Voxy's reload hook there
+        // (MixinLevelExtractor.voxy$reload → shutdown + createRenderer) immediately rebuilds a
+        // renderer for whatever identifier the renderer still holds — inside the window where Iris
+        // is rebuilding the per-dimension pipelines. That call lands in
+        // PipelineManager.preparePipeline and dies with "Pipeline data already bound", after which
+        // Iris persists enableShaders=false (shaders switched off) and the old world's LOD keeps
+        // rendering in the new dimension. Clearing both renderers' Voxy worlds first makes the
+        // reload path take its "null identifier → not creating renderer" branch; the new main's
+        // world is re-bound on the next client tick (requestVoxyResume below).
+        // ★ VOXY (2026-12-07, round 7): with portal-window destination LOD enabled, the departing
+        // dimension's renderer KEEPS its Voxy system — the look-back portal draws it through the
+        // aperture-stamped Iris shell, and the promoted renderer keeps its warm dest system. This
+        // removes the user-visible "dim 1's LOD is cleared and reloaded on every crossing" churn.
+        // The old suspension is retained for the disabled path (shaders off / lever set).
+        if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+            com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(oldRenderer, oldLevel);
+        }
+        else {
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(oldRenderer, null);
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(promotion.renderer(), null);
+        }
+
         // 1. Install promoted renderer + level as new primary.
         ((MinecraftAccessorMixin) mc).seamlessportals$setLevelRenderer(promotion.renderer());
         mc.level = promotion.level();
@@ -596,6 +619,11 @@ public final class SeamlessClientTeleport {
         // 4. Replay minimal mc.setLevel side-effects (match HandleRespawnMixin).
         mc.particleEngine.setLevel(promotion.level());
         mc.gameRenderer.setLevel(promotion.level());
+        // ★ VOXY (2026-12-06): DEFER the world rebind to the next client tick. Binding it here
+        // (inside the swap) made Voxy create its Iris pipeline while Iris was rebuilding the
+        // per-dimension pipelines → "Pipeline data already bound" → Iris persisted
+        // enableShaders=false. The tick-side resume rebinds outside any render pass.
+        PortalWorldManager.requestVoxyResume();
 
         // 4b. Swap mc.gameRenderer.lightmap to the destination dim's cached
         // Lightmap. Without this, the first few frames post-swap render with

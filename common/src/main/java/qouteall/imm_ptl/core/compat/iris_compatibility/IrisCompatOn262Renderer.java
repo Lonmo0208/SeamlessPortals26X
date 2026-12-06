@@ -223,6 +223,13 @@ public class IrisCompatOn262Renderer extends PortalRenderer {
 
     @Override
     public void onBeforeTranslucentRendering(Matrix4f modelView) {
+        // TEMPORARY DIAG (2026-12-06): one line/s with -Dseamlessportals.voxyDiag=true. This is the
+        // ACTIVE renderer when a shader pack is on, so the LOD hunt must sample here too.
+        com.warwa.seamlessportals.compat.VoxyCompat.diagTick();
+        // ROUND 6: Iris destroys/recreates world pipelines when the renderer family switches (this
+        // renderer's first activation) and on dimension changes; a live main Voxy system then stays
+        // bound to FREED pipeline data and draws no LOD. Detect it here and queue the tick rebuild.
+        com.warwa.seamlessportals.compat.VoxyCompat.reconcileMainSystem();
         // IP-verbatim (held source :68-76). The isRendering guard is DOUBLY load-bearing here:
         // fabric level-render events RE-FIRE during the nested REAL renderLevel (unlike the
         // decomposed dest passes) — §2.4-7; the nested refire arrives inside pushPortalLayer,

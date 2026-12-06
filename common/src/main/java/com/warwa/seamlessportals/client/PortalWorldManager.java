@@ -231,6 +231,43 @@ public class PortalWorldManager {
     private static final Map<ResourceKey<Level>, Integer> liveRadiusByDim = new ConcurrentHashMap<>();
     /** Game-tick stamp of the last {@link #refreshDestScopes()} (recompute at most once/tick). */
     private static long destScopeStampTick = Long.MIN_VALUE;
+
+    /**
+     * Set by the crossing paths ({@code SeamlessClientTeleport}, {@code HandleRespawnMixin}) when a
+     * dimension swap installed a new main level: Voxy's per-renderer world is re-bound on the next
+     * client tick instead of inside the swap, so it never creates an Iris pipeline while Iris is
+     * rebuilding the dimension pipelines ("Pipeline data already bound" → shaders disabled).
+     */
+    private static volatile boolean voxyResumePending;
+
+    /** Queue a deferred Voxy world rebind for the new main level (see {@link #voxyResumePending}). */
+    public static void requestVoxyResume() {
+        voxyResumePending = true;
+    }
+
+    /**
+     * Execute a queued {@link #requestVoxyResume()} on the client tick: rebind the MAIN renderer
+     * to the current level AND rebuild its Voxy render system when absent.
+     *
+     * <p>ROUND 5 (2026-12-06): secondaries are suspended (they must not draw into portal dest
+     * passes), so the renderer that becomes main again has no system; without the rebuild the
+     * player's main dimension would run with NO LOD after the first crossing. The ensure prepares
+     * Iris' global pipeline slot for the current level first, so Voxy's Iris pipeline binds the
+     * right dimension's data, and its data-free gate degrades to "no LOD" instead of "shaders off".
+     */
+    public static void tickDeferredVoxyResume() {
+        if (!voxyResumePending) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.levelRenderer == null) {
+            return;
+        }
+        com.warwa.seamlessportals.compat.VoxyCompat.ensureMainRenderSystem(
+            mc.levelRenderer, mc.level);
+        voxyResumePending = false;
+    }
+
     /**
      * Grace after a dest leaves portal range before it is paused + released. Long
      * enough that a quick look-away / walk-back doesn't thrash, short enough that the
@@ -323,6 +360,14 @@ public class PortalWorldManager {
                 com.warwa.seamlessportals.portal.PortalInfo dest = linkOpt.get().getDestination();
                 ResourceKey<Level> destDim = dest.getDimension();
                 if (destDim.equals(active.dimension())) continue; // same-dim: no secondary world
+                // ★ IRIS PREWARM (2026-12-06): create this destination's shader pipeline HERE, on the
+                // client tick — outside the render pass. The Iris portal renderer's nested cross-dim
+                // pass calls PipelineManager.preparePipeline(destDim) mid-frame, and the FIRST such
+                // call CREATES the pipeline; Iris 1.12.2 refuses that while the frame has one bound
+                // ("Pipeline data already bound") and then persists enableShaders=false — the shaders
+                // got switched off the first time a portal was looked at. With the pipeline already
+                // cached, the in-pass call is a pure lookup. No-op without Iris/shaders.
+                com.warwa.seamlessportals.compat.IrisPipelinePrewarm.warm(destDim);
                 if (liveCentersByDim.containsKey(destDim)
                         && lastActiveNanosByDim.getOrDefault(destDim, 0L) == now) {
                     continue; // already recorded a nearer portal for this dim this tick
@@ -677,7 +722,22 @@ public class PortalWorldManager {
 
             // Connect extractor to level (creates chunk infrastructure via
             // allChanged() -> levelRenderer.invalidateCompiledGeometry()).
-            destExtractor.setLevel(destLevel);
+            // ★ VOXY (2026-12-06, round 5): setLevel() calls allChanged() internally, and Voxy's
+            // own setLevel HEAD mixin has just bound this SECONDARY level as its world. Voxy would
+            // then build a render system inside the call while Iris' slot still points at the MAIN
+            // dimension (whose Voxy pipeline data is bound) → "Pipeline data already bound" → Voxy
+            // disables the player's shaders. Suppress creation for the call; the explicit clear
+            // below then keeps the secondary world-free for good.
+            com.warwa.seamlessportals.compat.VoxyCompat.withCreationSuppressed(
+                () -> destExtractor.setLevel(destLevel));
+
+            // ★ VOXY: a SECONDARY renderer must not own a Voxy world (2026-12-06). Voxy's
+            // LevelExtractor.setLevel mixin just forwarded this SECONDARY level into the dest
+            // renderer's per-renderer Voxy world, so merely looking at a nether portal made Voxy
+            // ingest/draw nether LOD terrain around the player in the OVERWORLD. setLevel() itself
+            // is still required (allChanged builds the chunk infrastructure), so undo only the LOD
+            // side effect. The promote path re-binds Voxy to the new main level.
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(destRenderer, null);
 
             // Initialize sky renderer + entity outline target + resources.
             // 26.2: onResourceManagerReload moved to LevelExtractor (it
@@ -1177,6 +1237,9 @@ public class PortalWorldManager {
             (LevelExtractorAccessor) (Object) mc0.levelExtractor;
         mainExt.seamlessportals$setLevelRenderer(renderer);
         mainExt.seamlessportals$setLevel(level);
+        // ★ VOXY (2026-12-06, round 5): this renderer is MAIN now — queue the deferred rebind +
+        // render-system rebuild for the next client tick (see VoxyCompat.ensureMainRenderSystem).
+        requestVoxyResume();
         // Sync lastViewDistance so the FIRST post-promote extract() doesn't trip its
         // `getEffectiveRenderDistance() != lastViewDistance` guard and call allChanged()
         // -> invalidateCompiledGeometry, which would WIPE every compiled mesh this
@@ -1378,6 +1441,13 @@ public class PortalWorldManager {
      * {@link #tickCachedParticles}.
      */
     public static void tickRemoteWorlds() {
+        // ★ VOXY DEFERRED RESUME (2026-12-06, round 5): a dimension crossing must not hand Voxy
+        // its new world while Iris is rebuilding the per-dimension pipelines — Voxy's render-system
+        // creation binds Iris' CURRENTLY BOUND pipeline and dies with "Pipeline data already bound",
+        // after which Voxy's catch-all disables the player's shaders. The crossing paths only
+        // REQUEST a resume; it happens here on the client tick (outside any render pass). Runs
+        // before the remote-ticking gate so a disabled tick pump never strands the main LOD.
+        tickDeferredVoxyResume();
         if (!isClientRemoteTickingEnabled) {
             tickCachedEntities();
             return;
@@ -1730,6 +1800,19 @@ public class PortalWorldManager {
 
         renderers.put(dim, renderer);
         levels.put(dim, level);
+        // ★ VOXY: the demoted renderer is a SECONDARY from here on and must not keep owning a
+        // Voxy world — its (previous, main) LOD world would otherwise be drawn when this renderer
+        // is used for a portal view, the same leak the create path clears.
+        // ROUND 7: with portal-window destination LOD enabled that wording is inverted — the
+        // aperture-stamped Iris shell makes a secondary's LOD safe, and keeping the departing
+        // dimension's system removes the user-visible LOD "cleared and reloaded on every crossing"
+        // churn (the look-back portal draws it immediately).
+        if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+            com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(renderer, level);
+        }
+        else {
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(renderer, null);
+        }
         SeamlessPortalsConstants.rlog(
             "[SEAMLESS PHASE2] Demoted renderer for {} — preserved meshes, created extractor, {} entities held for adoption",
             dim.identifier(), demotePending.size());

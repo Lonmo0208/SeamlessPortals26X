@@ -90,7 +90,8 @@ dependencies {
     // Sodium and Iris types. Neither mod has a MinecraftForge build for 26.3, so they are never present at runtime and
     // the compat mixin plugin gates every one of those mixins off.
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
-    compileOnly "maven.modrinth:iris:${project.iris_version}"
+    compileOnly files(project.local_iris_fabric)
+    compileOnly files(project.local_voxy)
 
     // Cloth Config has NO MinecraftForge build for any 26.x version. The `me.shedaniel.autoconfig` API the mod's config
     // code uses is supplied by THIS module's own sources (the repo's F21 functional shim, recovered from git 18b23b34^,

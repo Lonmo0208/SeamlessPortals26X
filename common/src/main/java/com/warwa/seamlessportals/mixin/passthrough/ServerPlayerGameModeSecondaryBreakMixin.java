@@ -64,6 +64,13 @@ public abstract class ServerPlayerGameModeSecondaryBreakMixin {
         if (!SeamFractional.active() || actual == null) {
             return;
         }
+        // ★ CREATIVE BYPASS (2026-12-06, NF-parity): mirror the client twin's creative bypass.
+        // The half-routing below refuses breaks whose eye-side half is not the occupied half —
+        // together with the client cancel that made creative blocks unbreakable (no prediction,
+        // no packet). In creative the player is authoritative; run vanilla destroyBlock instead.
+        if (this.player != null && this.player.isCreative()) {
+            return;
+        }
         var seam = com.warwa.seamlessportals.passthrough.SeamRegistry.lookup(actual, pos);
         if (seam == null) {
             return;

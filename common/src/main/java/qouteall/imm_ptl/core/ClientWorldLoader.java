@@ -893,7 +893,17 @@ public class ClientWorldLoader {
                     sodiumRepointed = true;
                 }
                 try {
-                    worldExtractor.setLevel(newWorld);
+                    // ★ VOXY (2026-12-06, round 5): setLevel() internally calls allChanged(),
+                    // which fires Voxy's reload hook (shutdown + create) — and setLevel's own HEAD
+                    // mixin has just bound this SECONDARY level as Voxy's world. Creating a render
+                    // system for a secondary takes Iris' currently-bound pipeline (the MAIN dim's,
+                    // whose Voxy data is already bound) and dies with "Pipeline data already
+                    // bound"; Voxy's catch-all then disables the player's shaders. Suppress
+                    // creation for the duration of the call, then clear the world binding so no
+                    // later allChanged can rebuild it either.
+                    com.warwa.seamlessportals.compat.VoxyCompat.withCreationSuppressed(
+                        () -> worldExtractor.setLevel(newWorld));
+                    com.warwa.seamlessportals.compat.VoxyCompat.setWorld(worldRenderer, null);
                 }
                 finally {
                     if (sodiumRepointed) {
@@ -1027,6 +1037,11 @@ public class ClientWorldLoader {
             mainExt.seamlessportals$getSectionUpdateTracker();
         mainExt.seamlessportals$setLevelRenderer(promotedRenderer);
         mainExt.seamlessportals$setLevel(toWorld);
+        // ★ VOXY (2026-12-06, round 5): the promoted renderer just became MAIN — it needs its
+        // LOD render system back. The crossing paths deliberately avoid touching Voxy here (an
+        // immediate create can run while Iris is still rebuilding dimension pipelines), so queue
+        // the rebind+create for the next client tick (VoxyCompat.ensureMainRenderSystem).
+        com.warwa.seamlessportals.client.PortalWorldManager.requestVoxyResume();
         // Sync lastViewDistance so the FIRST post-promote extract() doesn't trip its
         // getEffectiveRenderDistance() != lastViewDistance guard -> allChanged -> mesh wipe.
         mainExt.seamlessportals$setLastViewDistance(CLIENT.options.getEffectiveRenderDistance());
@@ -1108,6 +1123,26 @@ public class ClientWorldLoader {
         com.warwa.seamlessportals.mixin.client.LevelExtractorAccessor dea =
             (com.warwa.seamlessportals.mixin.client.LevelExtractorAccessor) (Object) demotedExtractor;
         dea.seamlessportals$setLevel(fromWorld);
+        // ★ VOXY (2026-12-06, round 4): the demote is the exact moment a renderer stops being the
+        // MAIN renderer, and setLevel() just re-bound Voxy's per-renderer world identifier for it.
+        // Worse: when that identifier ALREADY equalled fromWorld (the normal case — this renderer
+        // was main until this crossing), Voxy's voxy$setWorld early-returns WITHOUT shutting the
+        // live render system down. That surviving system is then drawn by the portal dest pass
+        // (Voxy resolves its renderer through Minecraft.levelRenderer, which the shell swaps to
+        // this secondary) — the unshaded, stencil-ignoring nether LOD seen floating in the
+        // overworld while a portal is open; closing the portal stops the dest pass and it vanishes.
+        // A secondary must own NO Voxy world at all, so clear both the identifier and the system.
+        // ROUND 7 (2026-12-07): EXCEPT when portal-window destination LOD is enabled — that is
+        // precisely the feature that makes a secondary's LOD safe (the Iris shell composites only
+        // the aperture). Keeping the departing dimension's system avoids the user-visible
+        // "LOD cleared and reloaded on every crossing" churn: the look-back portal can draw it
+        // immediately, and the reverse crossing promotes an already-warm system.
+        if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+            com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(demotedRenderer, fromWorld);
+        }
+        else {
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(demotedRenderer, null);
+        }
         // S14.48: tracker CONTINUITY (see the capture at the promote head) — reuse fromDim's
         // live main-stint tracker; pending dirty-marks survive exactly, and no all-dirty fresh
         // tracker schedules a phantom full-dim remesh. Null-guard: fall back to fresh (all-dirty
@@ -1217,6 +1252,36 @@ public class ClientWorldLoader {
         for (ResourceKey<Level> dim : toReload) {
             ClientLevel world = CLIENT_WORLD_MAP.get(dim);
             Validate.notNull(world, "missing client world %s", dim.identifier());
+            // ★ VOXY (2026-12-06, round 3): the dim's allChanged() below fires Voxy's OWN reload
+            // hook (MixinLevelExtractor.voxy$reload → shutdown + voxy$createRenderer), which
+            // rebuilds a Voxy render system for that dimension INSIDE this reload window — while
+            // Iris is rebuilding the per-dimension pipelines. The creation calls
+            // PipelineManager.preparePipeline and dies with "Pipeline data already bound"; Iris then
+            // persists enableShaders=false (shaders switched off) and the rebuilt system is what
+            // drew the DESTINATION's LOD in the main view. A secondary dimension must own no Voxy
+            // world, so clear it FIRST: the hook then takes its null-identifier branch
+            // ("Not creating renderer due to null identifier") and creates nothing.
+            LevelRenderer dimRenderer = WORLD_RENDERER_MAP.get(dim);
+            // ROUND 4 SAFETY: never touch the TRUE main renderer here — an out-of-date map entry
+            // must not cost the player their main-dimension LOD.
+            LevelRenderer mainRenderer = CLIENT.levelRenderer;
+            if (dimRenderer != null && dimRenderer != mainRenderer) {
+                com.warwa.seamlessportals.compat.VoxyCompat.setWorld(dimRenderer, null);
+            }
+            // ROUND 4: the extractor's OWN bound renderer is the one Voxy's allChanged hook will
+            // act on (MixinLevelExtractor.voxy$reload uses its @Shadow levelRenderer, NOT the
+            // map). If the two ever diverge (promote/demote re-points the main extractor), the
+            // map-based clear above misses and the hook rebuilds a system for the secondary.
+            // Clear the bound renderer as well — setWorld(null) is a no-op when already null.
+            LevelExtractor dimExtractor = WORLD_EXTRACTOR_MAP.get(dim);
+            if (dimExtractor != null) {
+                LevelRenderer boundRenderer =
+                    ((com.warwa.seamlessportals.mixin.client.LevelExtractorAccessor) (Object) dimExtractor)
+                        .seamlessportals$getLevelRenderer();
+                if (boundRenderer != null && boundRenderer != dimRenderer && boundRenderer != mainRenderer) {
+                    com.warwa.seamlessportals.compat.VoxyCompat.setWorld(boundRenderer, null);
+                }
+            }
             withSwitchedWorld(
                 world,
                 () -> {

@@ -42,6 +42,16 @@ public abstract class MultiPlayerGameModeSecondaryBreakMixin {
         if (mc.level == null || mc.player == null) {
             return;
         }
+        // ★ CREATIVE BYPASS (2026-12-06, "creative mode cannot break blocks"): the half-routing
+        // below cancels vanilla destroyBlock outright when the breaker's eye-side half is not the
+        // occupied half, and the server twin refuses identically — so no prediction AND no packet
+        // are produced and the block becomes permanently unbreakable. That protection exists to
+        // stop a client phantom-removing a half it cannot legitimately reach; in creative the
+        // player IS authoritative and breaks instantly, so there is nothing to protect against.
+        // Let vanilla handle creative breaks end to end (the server twin does the same).
+        if (mc.player.isCreative()) {
+            return;
+        }
         var seam = com.warwa.seamlessportals.passthrough.SeamRegistry.lookup(mc.level, pos);
         if (seam == null) {
             return;

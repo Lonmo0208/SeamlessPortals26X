@@ -80,6 +80,15 @@ public class SeamlessPortalsClientFabric implements ClientModInitializer {
         // the NEXT packet, i.e. never after a quiet relog. One branch per tick when empty.
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
             mc -> com.warwa.seamlessportals.passthrough.SeamOccupancyClient.flushPendingTick());
+        // ★ VOXY (2026-12-06, round 5): the deferred main-renderer Voxy rebuild must run every
+        // client tick in BOTH driver families — the tickRemoteWorlds pump that hosts it is only in
+        // the flag-OFF branch below, so the default flag-ON driver would never rebuild the main
+        // Voxy system after a crossing (LOD permanently gone). Unconditional (NeoForge twin).
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
+            mc -> com.warwa.seamlessportals.client.PortalWorldManager.tickDeferredVoxyResume());
+        // ROUND 7: portal-window destination LOD (Iris path only; expiring dest systems).
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
+            mc -> com.warwa.seamlessportals.compat.VoxyCompat.tickDestLod());
 
         if (SeamlessPortalsConfig.isEntityPortals()) {
             // ===== ENTITY-PORTAL (Immersive Portals) client init — S13 step 4 =====================
@@ -179,6 +188,15 @@ public class SeamlessPortalsClientFabric implements ClientModInitializer {
                     return;
                 }
                 Minecraft client = Minecraft.getInstance();
+                // 26.3 TEARDOWN GUARD (crash fix 2026-12-06, NF-parity): see the NeoForge driver's
+                // twin note. After "Client exit world" the stage event can fire once more with
+                // mc.level == null and no main camera; Fabric's extraction context then carries a
+                // null camera and AfterBlockOutlineExtraction listeners NPE on it.
+                if (client.level == null || client.gameRenderer.mainCamera() == null) {
+                    com.warwa.seamlessportals.render.TpXdimFrameCensus
+                        .noteF1Driver("skipped-teardown");
+                    return;
+                }
                 Matrix4f modelView = new Matrix4f(
                     client.gameRenderer.gameRenderState().levelRenderState
                         .cameraRenderState.viewRotationMatrix);

@@ -112,7 +112,8 @@ dependencies {
     // NOT modCompileOnly: this build is remap-free (26.2 unobfuscated) — plain compileOnly, same
     // convention as fabric-api/modmenu. Retired with the rest of the compat holding at S20/C2.
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
-    compileOnly "maven.modrinth:iris:${project.iris_version}"
+    compileOnly files(project.local_iris_fabric)
+    compileOnly files(project.local_voxy)
 
     // S19-E: real Cloth Config 26.2.155 on :common:compileJava's compile classpath,
     // replacing the retired F21 me.shedaniel.autoconfig no-op (the 8 in-tree

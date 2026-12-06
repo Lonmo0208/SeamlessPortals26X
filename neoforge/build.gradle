@@ -62,6 +62,11 @@ neoForge {
         clientSodium {
             client()
             gameDirectory = file('runs/client-sodium')
+            // DEV LOGIN: vanilla's Main requires --accessToken (and a username/uuid for a stable
+            // profile). ModDevGradle does not add them for this custom run, which never mattered
+            // until the bridge fix let a NeoForge dev run get past FML discovery into Main.main
+            // (before that, discovery aborted first). Offline dev credentials only.
+            programArguments.addAll '--username', 'Dev', '--uuid', '00000000-0000-0000-0000-000000000000', '--accessToken', '0'
             jvmArgument '-XX:CompileCommand=dontinline,qouteall.imm_ptl.core.render.ViewAreaRenderer::renderPortalArea'
             // 26.3 MULTI-LOADER DEV AID (mirror of fabric/build.gradle's row) — window title tag "[NeoForge + Sodium]".
             jvmArgument '-Dseamlessportals.windowTitleTag=true'
@@ -88,6 +93,14 @@ neoForge {
             // STAGE CENSUS lever (mirror of the client run's row).
             if (project.findProperty('stageCensus') == 'true') {
                 jvmArgument '-Dseamlessportals.stageCensus=true'
+            }
+            // TEMP DIAG (2026-12-06, LOD-loading hunt): one [SEAMLESS-VOXY-DIAG] line/second.
+            if (project.findProperty('voxyDiag') == 'true') {
+                jvmArgument '-Dseamlessportals.voxyDiag=true'
+            }
+            // A/B lever for the portal-window destination LOD (round 7).
+            if (project.findProperty('noDestLod') == 'true') {
+                jvmArgument '-Dseamlessportals.disablePortalDestLod=true'
             }
         }
     }
@@ -118,6 +131,8 @@ tasks.withType(JavaExec).configureEach {
 }
 
 repositories {
+    // DEV: pick up the locally published fabricbridge (26.3.0.126+, launcher-properties fix)
+    mavenLocal()
     maven {
         name = 'NeoForge'
         url = uri('https://lonmo0208.github.io/Neofobric/')
@@ -156,7 +171,14 @@ dependencies {
     // compiling against -fabric and running against -neoforge is sound. compileOnly ONLY —
     // these jars must NEVER enter the NeoForge runtime.
     compileOnly "maven.modrinth:sodium:${project.sodium_version}"
-    compileOnly "maven.modrinth:iris:${project.iris_version}"
+    compileOnly files(project.local_iris_neoforge)
+    compileOnly files(project.local_voxy)
+    // DEV-ONLY: the fabricbridge Fabric mod locator needs fabric-loader's impl classes; in
+    // production they come from libraries/, in a moddev run they must be on the runtime classpath.
+    runtimeOnly files(project.local_fabric_loader)
+    runtimeOnly files(project.local_fabric_mixin)
+    // DEV: the locally published bridge with the fabric-loader launcher-properties fix (see E:NeoFobric).
+    runtimeOnly "net.neoforged:fabricbridge:26.3.0.126-26.3-NeoFobric"
 
     // NF-PARITY W15: real Cloth Config, NEOFORGE build — and IMPLEMENTATION + jarJar, not
     // compileOnly: IPConfig implements ConfigData, which resolves at class-definition time →

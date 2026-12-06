@@ -560,6 +560,78 @@ public class SecondaryWorldRenderCore {
      * @param sourceCamera   the shell's PRE-SWAP camera (the immediate OUTER layer's camera) — the
      *                       restore target for the Globals-UBO camera position (V1-M2 nesting fix)
      */
+    /**
+     * 26.3 CRASH GUARD (2026-12-06) — prepare Fabric's extraction context for a DEST extractor and
+     * run its extract without the MAIN world's hit result.
+     *
+     * <p>fabric-rendering-v1's {@code LevelExtractorMixin} does NOT prepare the context itself: it
+     * implements {@code LevelRendererExtensions.fabric_prepareLevelExtractionContext(DeltaTracker)}
+     * and relies on the CALLER (vanilla's {@code GameRenderer}) invoking it before {@code extract}.
+     * Its {@code @Inject(method = "extractBlockOutline", at = @At("RETURN"))} then fires
+     * {@code AfterBlockOutlineExtraction} with that context — and {@code @At("RETURN")} fires on
+     * EVERY return, including the early one taken when there is no block hit.
+     *
+     * <p>A dest extractor is created by this mod and called directly, so nobody prepared its
+     * context: {@code LevelExtractionContext.camera()} stays null and any listener that
+     * dereferences it NPEs — AccurateBlockPlacement-Reborn crashed the game this way at world
+     * teardown ({@code LevelExtractionContext.camera() → Camera.entity()}). Calling the hook here
+     * gives the dest pass a fully-populated context (main camera + dest extractor's own level and
+     * render state), exactly like a main-world extract.
+     *
+     * <p>The main world's {@code hitResult} is cleared as well: {@code extractBlockOutline} reads
+     * {@code minecraft.hitResult} and resolves that pos against THIS extractor's (dest) level, so a
+     * dest pass would otherwise look up a main-world position in the destination. The event still
+     * fires with a null hitResult, which listeners already handle.
+     */
+    private static void extractDestSafely(
+        LevelExtractor destExtractor, DeltaTracker deltaTracker, Camera newCamera, float partialTick
+    ) {
+        Minecraft mc = client;
+        net.minecraft.world.phys.HitResult savedHitResult = mc.hitResult;
+        mc.hitResult = null;
+        try {
+            prepareFabricExtractionContext(destExtractor, deltaTracker);
+            destExtractor.extract(deltaTracker, newCamera, partialTick);
+        }
+        finally {
+            mc.hitResult = savedHitResult;
+        }
+    }
+
+    /**
+     * {@code fabric_prepareLevelExtractionContext} lives on a fabric-api impl interface that the
+     * common module does not compile against (fabric-api is only on the fabric loader's classpath;
+     * NeoForge supplies it through the bridge at runtime). Resolved reflectively once, with a
+     * silently-absent fallback: without fabric-api installed the hook does not exist and no
+     * extraction context does either.
+     */
+    private static final java.lang.reflect.Method FABRIC_PREPARE_EXTRACTION_CONTEXT =
+        resolveFabricPrepareExtractionContext();
+
+    private static java.lang.reflect.Method resolveFabricPrepareExtractionContext() {
+        try {
+            Class<?> iface = Class.forName(
+                "net.fabricmc.fabric.impl.client.rendering.LevelRendererExtensions");
+            return iface.getMethod("fabric_prepareLevelExtractionContext", DeltaTracker.class);
+        }
+        catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void prepareFabricExtractionContext(LevelExtractor extractor, DeltaTracker deltaTracker) {
+        java.lang.reflect.Method prepare = FABRIC_PREPARE_EXTRACTION_CONTEXT;
+        if (prepare == null) {
+            return;
+        }
+        try {
+            prepare.invoke(extractor, deltaTracker);
+        }
+        catch (Throwable ignored) {
+            // Never take the render frame down over an event-context preparation.
+        }
+    }
+
     public static void renderDestWorld(
         ClientLevel destLevel, LevelRenderer destRenderer, Camera newCamera, int renderDistance,
         ClientLevel sourceLevel, Camera sourceCamera
@@ -859,7 +931,7 @@ public class SecondaryWorldRenderCore {
                         // bounded 1-pass BE lag, invisible for static BEs.
                         isDestExtracting = true;
                         try {
-                            destExtractor.extract(deltaTracker, newCamera, partialTick);
+                            extractDestSafely(destExtractor, deltaTracker, newCamera, partialTick);
                         }
                         finally {
                             isDestExtracting = false;
@@ -1956,7 +2028,7 @@ public class SecondaryWorldRenderCore {
                         // extract (MixinParticleEngine) — same bracket as the decomposed Step 5.
                         isDestExtracting = true;
                         try {
-                            destExtractor.extract(deltaTracker, newCamera, partialTick);
+                            extractDestSafely(destExtractor, deltaTracker, newCamera, partialTick);
                         }
                         finally {
                             isDestExtracting = false;

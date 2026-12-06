@@ -326,6 +326,27 @@ public class MyGameRenderer {
         // switch (note: it will no longer switch the world that client player is in )
         ((IEMinecraftClient) client).ip_setWorldRenderer(worldRenderer);
         client.level = newWorld;
+        // ★ VOXY (2026-12-06, round 4): dest-pass LOD-leak backstop. client.levelRenderer is the
+        // DEST renderer from here, and Voxy resolves its render system through exactly that field
+        // (IVoxyRenderSystemHolder.getNullableHolder() reads Minecraft.levelRenderer), so a stale
+        // system left on a secondary draws its LOD into this pass — full-screen, unshaded and
+        // ignoring the portal stencil (the reported transparent nether LOD floating in the
+        // overworld; closing the portal stops the pass and it disappears). A secondary must own NO
+        // Voxy world; this is the only moment such a system is observable, so suspend it here.
+        // Cheap no-op when already clean. SAME-DIM passes go through the MAIN renderer and must
+        // keep their LOD: worldRenderer == oldWorldRenderer there, so they are skipped.
+        // ROUND 8 REVERT (2026-12-07): enabling dest LOD on THIS stencil-direct shell was tried and
+        // LEAKED — the destination's Voxy draw ignores the portal stencil here, so the other
+        // dimension's LOD painted across the player's whole view (user screenshot). Portal-window
+        // dest LOD therefore stays Iris-full-pipeline-only (shaders ON), where the aperture stamp
+        // confines it. Do NOT re-enable the note-path here without a stencil-safe Voxy draw.
+        if (worldRenderer != oldWorldRenderer
+            && com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
+            com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
+                "[SEAMLESS-VOXY] Suspended a stale Voxy render system on the dest renderer of {} "
+                    + "before the portal pass (secondary LOD leak guard)",
+                newDimension.identifier());
+        }
         // TP-XDIM census: client.level is the DEST from here until the restore below — the ONLY
         // window in which the dest render's iris state is observable. Every read taken outside it
         // resolves to the SOURCE and can never disagree about the dimension (the trap
@@ -484,6 +505,11 @@ public class MyGameRenderer {
 
             ((IEMinecraftClient) client).ip_setWorldRenderer(oldWorldRenderer);
             client.level = oldWorld;
+            // ★ VOXY (2026-12-07, round 7): the nested dest render left Iris' global pipeline slot
+            // on the DEST dimension. Restore it to the main level NOW so any out-of-render
+            // allChanged (Sodium "Apply", render-distance change, resource reload) rebuilds Voxy
+            // against the MAIN pipeline instead of colliding with a live dest-LOD system's data.
+            com.warwa.seamlessportals.compat.VoxyCompat.restoreIrisSlot(oldWorld);
             ieGameRenderer.ip_setLightmapTextureManager(oldLightmap);
             client.player.noPhysics = oldNoClip;
 
@@ -637,6 +663,31 @@ public class MyGameRenderer {
         // switch (pairing: SWAP-IN, same order)
         ((IEMinecraftClient) client).ip_setWorldRenderer(worldRenderer);
         client.level = newWorld;
+        // ★ VOXY (2026-12-06, round 7 — "门里也能看到对面维度的 LOD", user request). This is the
+        // IRIS full-pipeline shell: the destination renders into a deferred snapshot and only the
+        // portal aperture is stamped back, so the destination renderer's OWN Voxy system can draw
+        // LOD inside the window without leaking into the player's dimension. The system cannot be
+        // created here (mid-frame, and it must be bound to the DEST Iris pipeline), so just note the
+        // pass; VoxyCompat.tickDestLod creates/keeps it on the client tick with the slot prepared
+        // per dimension. Same-dim passes use the MAIN renderer and are skipped. With the feature
+        // disabled the old leak guard (suspend any stale dest system) still applies.
+        if (worldRenderer != oldWorldRenderer) {
+            if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+                // ROUND 7 OPT: only the OUTERMOST portal layer gets destination LOD. A portal
+                // rendered inside another portal is a rare, tiny, heavily-clipped view; paying a
+                // second full LOD traversal for it is not worth it (the nested layer's dest render
+                // would otherwise also keep its own dest system alive).
+                if (PortalRendering.getPortalLayer() <= 1) {
+                    com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(worldRenderer, newWorld);
+                }
+            }
+            else if (com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
+                com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
+                    "[SEAMLESS-VOXY] Suspended a stale Voxy render system on the dest renderer of {} "
+                        + "before the full-pipeline portal pass (secondary LOD leak guard)",
+                    newDimension.identifier());
+            }
+        }
         // TP-XDIM census: same slot, same reason as the decomposed sibling — client.level is the
         // DEST from here to the restore, the only window where the dest render's iris state can be
         // read at all. Log-only, DEFAULT OFF, never throws.
@@ -738,6 +789,11 @@ public class MyGameRenderer {
 
             ((IEMinecraftClient) client).ip_setWorldRenderer(oldWorldRenderer);
             client.level = oldWorld;
+            // ★ VOXY (2026-12-07, round 7): the nested dest render left Iris' global pipeline slot
+            // on the DEST dimension. Restore it to the main level NOW so any out-of-render
+            // allChanged (Sodium "Apply", render-distance change, resource reload) rebuilds Voxy
+            // against the MAIN pipeline instead of colliding with a live dest-LOD system's data.
+            com.warwa.seamlessportals.compat.VoxyCompat.restoreIrisSlot(oldWorld);
             ieGameRenderer.ip_setLightmapTextureManager(oldLightmap);
             client.player.noPhysics = oldNoClip;
 

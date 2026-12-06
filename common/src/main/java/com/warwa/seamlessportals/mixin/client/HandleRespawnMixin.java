@@ -470,9 +470,27 @@ public abstract class HandleRespawnMixin implements SeamlessRespawnTransitionAcc
         ResourceKey<Level> oldDim = oldLevel != null ? oldLevel.dimension() : null;
 
         // ===== Install promoted renderer + level as the new primary =====
+        // ★ VOXY (2026-12-07, round 7): with portal-window destination LOD enabled, KEEP both
+        // systems — the departing renderer becomes the look-back portal's dest (aperture-stamped,
+        // so no leak) and the promoted renderer carries its already-warm dest system. This removes
+        // the "LOD cleared and reloaded on every crossing" churn. The old suspension remains for
+        // the disabled path (shaders off / lever set).
+        if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+            if (oldLevel != null) {
+                com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(oldRenderer, oldLevel);
+            }
+        }
+        else {
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(oldRenderer, null);
+            com.warwa.seamlessportals.compat.VoxyCompat.setWorld(promotion.renderer(), null);
+        }
         ((com.warwa.seamlessportals.mixin.client.MinecraftAccessorMixin) mc)
             .seamlessportals$setLevelRenderer(promotion.renderer());
         mc.level = level;
+        // ★ VOXY (2026-12-06): DEFER the world rebind to the next client tick — binding inside the
+        // swap races Iris' dimension-pipeline rebuild (Voxy's pipeline creation then calls
+        // preparePipeline while one is bound → shaders disabled). See PortalWorldManager.
+        com.warwa.seamlessportals.client.PortalWorldManager.requestVoxyResume();
         seamlessportals$rendererWasPromoted = true;
 
         // Resize the promoted level's chunk cache to the server view distance —
