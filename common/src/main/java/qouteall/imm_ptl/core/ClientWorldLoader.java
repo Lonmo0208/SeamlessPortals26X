@@ -124,6 +124,9 @@ public class ClientWorldLoader {
 
     private static boolean isCreatingClientWorld = false;
 
+    /** The dimension whose secondary world creation is currently in progress (null when none). */
+    private static ResourceKey<Level> dimensionBeingCreated = null;
+
     public static boolean isClientRemoteTicking = false;
 
     private static boolean isWorldSwitched = false;
@@ -723,6 +726,7 @@ public class ClientWorldLoader {
         }
 
         isCreatingClientWorld = true;
+        dimensionBeingCreated = dimension;
 
         Profiler.get().push("create_world"); // 26.2: Minecraft.getProfiler() GONE → Profiler.get()
 
@@ -962,6 +966,7 @@ public class ClientWorldLoader {
         }
         finally {
             isCreatingClientWorld = false;
+            dimensionBeingCreated = null;
             Profiler.get().pop();
         }
 
@@ -1360,6 +1365,17 @@ public class ClientWorldLoader {
     }
 
     public static void withSwitchedWorldFailSoft(ResourceKey<Level> dim, Runnable runnable) {
+        // Recursion guard: during createSecondaryClientWorld's own ClientLevel ctor, queued
+        // main-thread tasks (e.g. tcdcommons' ClientLevel onInit handler executing tasks inline)
+        // get wrapped by MixinMinecraft_RedirectedPacket.onCreateTask — redirecting them to the
+        // dimension currently mid-construction re-enters createSecondaryClientWorld for a world
+        // not yet in CLIENT_WORLD_MAP → infinite recursion → StackOverflowError. Fail open:
+        // run the task unswitched (current world). Matches this method's fail-soft doctrine.
+        if (isCreatingClientWorld && dim.equals(dimensionBeingCreated)) {
+            runnable.run();
+            return;
+        }
+
         ClientLevel world = getOptionalWorld(dim);
 
         if (world == null) {

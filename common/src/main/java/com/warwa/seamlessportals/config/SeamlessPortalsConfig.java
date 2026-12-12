@@ -35,6 +35,20 @@ public class SeamlessPortalsConfig {
     private boolean projectilePassThrough = true;
     private int cameraSmoothingTicks = 5;
 
+    /**
+     * Maximum number of per-dimension shader pipelines Iris keeps alive while portals render
+     * destination dimensions. Each pipeline owns a full set of screen-sized render targets
+     * (~0.3GB at 1080p, ~0.5GB at 1440p for a typical deferred pack), so visiting many modded
+     * dimensions through portals would otherwise grow VRAM linearly for the whole session.
+     *
+     * <p>Values: {@code "auto"} (default — Iris derives the number from the detected GPU VRAM and
+     * the current resolution; large-VRAM cards get the largest sensible number, unknown VRAM falls
+     * back to 6), a positive integer (manual cap), or {@code 0} (unlimited — only for players who
+     * know what they are doing). Load-time: edit and restart. Pushed to Iris on first use.</p>
+     */
+    private String dimensionPipelines = "auto";
+    private static boolean dimensionPipelinesPushed;
+
     // IS5-REC NOTE: the shaders-ON recursion depth, the vanilla depth and the deep-recursion lag
     // guard deliberately DO NOT live here. They live in IPConfig (config/immersive_portals.json +
     // the Mod Menu screen that actually opens at the default flag). A parallel copy existed here
@@ -112,6 +126,22 @@ public class SeamlessPortalsConfig {
                 if (ep != null) {
                     com.warwa.seamlessportals.EntityPortalsFlag.seedIfUnset(Boolean.parseBoolean(ep.trim()));
                 }
+                String dp = props.getProperty("dimensionPipelines");
+                if (dp != null) {
+                    String dt = dp.trim();
+                    boolean valid = dt.equalsIgnoreCase("auto");
+                    if (!valid) {
+                        try {
+                            valid = Integer.parseInt(dt) >= 0;
+                        }
+                        catch (NumberFormatException ignored) {
+                            valid = false;
+                        }
+                    }
+                    if (valid) {
+                        INSTANCE.dimensionPipelines = dt.equalsIgnoreCase("auto") ? "auto" : dt;
+                    }
+                }
             } catch (Exception e) {
                 com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.warn(
                     "[SEAMLESS] Failed to read config, using defaults: {}", e.toString());
@@ -134,6 +164,7 @@ public class SeamlessPortalsConfig {
             props.setProperty("unboundedClientChunkStore", String.valueOf(INSTANCE.unboundedClientChunkStore));
             props.setProperty("speculativePrewarm", String.valueOf(INSTANCE.speculativePrewarm));
             props.setProperty("entityPortals", String.valueOf(isEntityPortals()));
+            props.setProperty("dimensionPipelines", INSTANCE.dimensionPipelines);
             try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(file)) {
                 props.store(out,
                     " Seamless Portals config\n"
@@ -157,7 +188,17 @@ public class SeamlessPortalsConfig {
                     + "#   the Mod Menu config screen. They were briefly duplicated into this file\n"
                     + "#   and removed again: that copy was applied BEFORE the one in\n"
                     + "#   immersive_portals.json, so it was silently overwritten on every launch\n"
-                    + "#   while this file kept reporting whatever had been set.");
+                    + "#   while this file kept reporting whatever had been set.\n"
+                    + "# dimensionPipelines: how many per-dimension shader pipelines Iris may keep\n"
+                    + "#   alive at once while portals render OTHER dimensions. Every visited\n"
+                    + "#   dimension gets its own pipeline (about 0.3 GB at 1080p / 0.5 GB at\n"
+                    + "#   1440p for a deferred pack); without a cap, visiting many modded\n"
+                    + "#   dimensions grows VRAM for the whole session. \"auto\" (default) derives\n"
+                    + "#   the number from your GPU's VRAM and the current resolution (large\n"
+                    + "#   cards get the largest sensible number; if VRAM cannot be detected it\n"
+                    + "#   uses 6). Set a positive number to choose yourself, or 0 for no limit.\n"
+                    + "#   Evicted dimensions rebuild (one-time shader compile) when revisited.\n"
+                    + "#   LOAD-TIME: edit and RESTART the game to change.");
             }
         } catch (Exception e) {
             com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.warn(
@@ -245,4 +286,37 @@ public class SeamlessPortalsConfig {
     public boolean isSeamlessTeleportation() { return seamlessTeleportation; }
     public boolean isProjectilePassThrough() { return projectilePassThrough; }
     public int getCameraSmoothingTicks() { return cameraSmoothingTicks; }
+
+    /** {@code "auto"} or a non-negative integer string; see {@link #dimensionPipelines}. */
+    public String getDimensionPipelines() { return dimensionPipelines; }
+
+    /**
+     * Push the configured per-dimension pipeline cap to Iris. Idempotent; called lazily from the
+     * first pipeline preparation (Iris' manager must exist by then). Iris may be absent entirely —
+     * the option is then inert and this method silently does nothing.
+     */
+    public static void applyDimensionPipelineCapToIris() {
+        if (dimensionPipelinesPushed) {
+            return;
+        }
+        dimensionPipelinesPushed = true;
+        try {
+            String v = INSTANCE.dimensionPipelines;
+            int value;
+            if (v == null || v.isBlank() || v.equalsIgnoreCase("auto")) {
+                value = -1; // auto (VRAM + resolution based, inside Iris)
+            } else {
+                try {
+                    value = Math.max(0, Integer.parseInt(v.trim())); // 0 = unlimited
+                }
+                catch (NumberFormatException e) {
+                    value = -1;
+                }
+            }
+            net.irisshaders.iris.Iris.getPipelineManager().setDimensionPipelineMax(value);
+        }
+        catch (Throwable ignored) {
+            // Iris absent / not ready -- the cap option does not apply.
+        }
+    }
 }

@@ -591,12 +591,75 @@ public class SecondaryWorldRenderCore {
         mc.hitResult = null;
         try {
             prepareFabricExtractionContext(destExtractor, deltaTracker);
-            destExtractor.extract(deltaTracker, newCamera, partialTick);
+            try {
+                destExtractor.extract(deltaTracker, newCamera, partialTick);
+            }
+            catch (RuntimeException e) {
+                // Fail-soft for Sodium-side failures inside the DEST extraction: this path
+                // has now crashed three distinct ways (stride rejection, Create flywheel
+                // engine inside the dest render, and Sodium SectionRenderDataStorage NPE on
+                // un-initialized chunk data) — all Sodium/secondary-world interop issues, not
+                // portal data. Swallow only when the throw's stack originates inside Sodium's
+                // chunk classes; anything else is a real bug and propagates.
+                if (!isSodiumChunkFailure(e)) {
+                    throw e;
+                }
+                if (strideCrashLogged.compareAndSet(false, true)) {
+                    System.err.println(
+                        "[seamlessportals] Dest-world extraction hit a Sodium chunk-data "
+                            + "failure (" + e + ") — skipping dest extraction to keep the "
+                            + "game alive; portal destination renders without fresh terrain "
+                            + "until the underlying interop issue is fixed:\n" + e
+                    );
+                    writeDestGuardMarker("stride-guard: " + e);
+                }
+            }
         }
         finally {
             mc.hitResult = savedHitResult;
         }
     }
+
+    /** Persists a one-line record of a fired dest-render guard so the failure can be
+     *  diagnosed after the fact (System.err is lost between sessions). */
+    private static void writeDestGuardMarker(String what) {
+        try {
+            java.nio.file.Path p = java.nio.file.Path.of(
+                System.getProperty("user.dir", "."), "dest-guard-marker.txt");
+            java.nio.file.Files.writeString(
+                p,
+                java.time.Instant.now() + " " + what + System.lineSeparator(),
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND
+            );
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** One-shot log for the Sodium stride-rejection guard (see extractDestSafely). */
+    private static final java.util.concurrent.atomic.AtomicBoolean strideCrashLogged =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * Whether this throw originated inside Sodium's chunk rendering classes — the dest-world
+     * extraction path has intermittently hit Sodium internal failures (stride rejection,
+     * un-initialized section data NPEs) that belong to the Sodium/secondary-world interop
+     * layer rather than to this mod's data. Only those are fail-softed (see extractDestSafely).
+     */
+    private static boolean isSodiumChunkFailure(Throwable e) {
+        for (StackTraceElement el : e.getStackTrace()) {
+            String cn = el.getClassName();
+            if (cn.startsWith("net.caffeinemc.mods.sodium.client.render.chunk")
+                || cn.startsWith("net.caffeinemc.mods.sodium.client.gpu.arena")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** One-shot log for the Create Flywheel engine guard (see renderDestWorldFullPipeline). */
+    private static final java.util.concurrent.atomic.AtomicBoolean createEngineCrashLogged =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /**
      * {@code fabric_prepareLevelExtractionContext} lives on a fabric-api impl interface that the
@@ -2353,6 +2416,13 @@ public class SecondaryWorldRenderCore {
             boolean destRenderOutline = !sharedState
                 && ((GameRendererAccessorMixin) mc.gameRenderer)
                     .seamlessportals$invokeShouldRenderBlockOutline();
+            // Create Flywheel guard: rendering the DEST world invokes Create's LevelRendererMixin
+            // (flywheel beginRender → VisualizationManagerImpl.lateInit → createEngine), but Create's
+            // backend only initializes on the main world's lifecycle — inside a dest render it is
+            // still off and createEngine throws "Cannot create engine when backend is off". Fail
+            // soft: skip this frame's dest draws (the portal stays visible; Create visuals simply
+            // don't render inside the portal view) instead of killing the game.
+            try {
             destRenderer.render(
                 // 26.3: render(..) lost `DeltaTracker deltaTracker` and `Matrix4fc modelViewMatrix`, gained a trailing
                 // `boolean consistentDepthRequired` (mc263-ref LevelRenderer.java:186-194). The model-view is now read from
@@ -2375,6 +2445,22 @@ public class SecondaryWorldRenderCore {
                 WorldRenderInfo.getTopRenderInfo().doRenderSky,
                 false
             );
+            }
+            catch (RuntimeException e) {
+                boolean interop = isSodiumChunkFailure(e)
+                    || String.valueOf(e.getMessage()).contains("Cannot create engine");
+                if (!interop) {
+                    throw e;
+                }
+                if (createEngineCrashLogged.compareAndSet(false, true)) {
+                    System.err.println(
+                        "[seamlessportals] Dest-world rendering rejected by a rendering-backend "
+                            + "engine (" + e.getMessage() + ") — skipping this frame's dest "
+                            + "draws to keep the game alive: " + e
+                    );
+                    writeDestGuardMarker("engine-guard: " + e);
+                }
+            }
         } finally {
             // ===== the outermost finally — restore everything this core changed ==================
             // C2 UBM latch reset (shared-SWR same-dim frames; facade no-op when sodium inactive).

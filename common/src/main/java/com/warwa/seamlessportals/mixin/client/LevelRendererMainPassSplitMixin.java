@@ -104,6 +104,38 @@ public abstract class LevelRendererMainPassSplitMixin {
         renderPass.set(this.seamlessportals$ownedPass);
     }
 
+    /**
+     * 26.3 HEAL-AFTER-EVENT (2026-12-08, Fluxion compat): the NeoForge {@code AfterTranslucentBlocks} listener above
+     * (priority LOWEST, so it runs last) closes the pass before the event returns; until now it was reopened only by
+     * {@link #seamlessportals$healBeforeAfterTerrainFeatures} at the {@code executeTranslucentAfterTerrain} call. A mod
+     * that wraps the SAME call site and draws BEFORE delegating — Fluxion's {@code CloudsFirstMixin} renders the cloud
+     * layer right before {@code executeTranslucentAfterTerrain} — is therefore handed the closed pass and dies with
+     * {@code IllegalStateException: Can't use a closed render pass} at {@code FrontendRenderPass.pushDebugGroup}
+     * (measured on 26.3, fluxion 0.25.0 + Iris 1.12.2). Reopen as soon as the event returns, so every wrapper at the
+     * call site sees a live pass and the local the later draws reload is updated. No-op on Fabric: the
+     * {@code IEventBus.post} INVOKE does not exist there, hence {@code require = 0}; {@code ordinal = 1} is the
+     * {@code AfterTranslucentBlocks} post (0 = AfterTranslucentFeatures, 1 = AfterTranslucentBlocks,
+     * 2 = AfterTranslucentParticles, 3 = AfterWeather — javap of the 26.3 patched LevelRenderer).
+     */
+    @Inject(
+        method = "executeClassicTransparency",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/neoforged/bus/api/IEventBus;post(Lnet/neoforged/bus/api/Event;)Lnet/neoforged/bus/api/Event;",
+            ordinal = 1,
+            shift = At.Shift.AFTER
+        ),
+        require = 0, allow = 1
+    )
+    private void seamlessportals$healAfterTranslucentBlocks(
+        CallbackInfo ci, @Local(argsOnly = true) LocalRef<RenderPass> renderPass
+    ) {
+        if (!MainPassSplit.isPassOpen()) {
+            this.seamlessportals$ownedPass = MainPassSplit.open();
+            renderPass.set(this.seamlessportals$ownedPass);
+        }
+    }
+
     // 26.3: a @WrapOperation since the first Forge in-world run (see the class note, item 4) — it was an @Inject at this
     // same INVOKE, which replaced only the local: the closed pass was already on the operand stack as the call's argument.
     @WrapOperation(

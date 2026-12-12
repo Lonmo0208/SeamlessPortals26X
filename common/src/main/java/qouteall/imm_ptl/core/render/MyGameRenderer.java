@@ -340,12 +340,66 @@ public class MyGameRenderer {
         // dimension's LOD painted across the player's whole view (user screenshot). Portal-window
         // dest LOD therefore stays Iris-full-pipeline-only (shaders ON), where the aperture stamp
         // confines it. Do NOT re-enable the note-path here without a stencil-safe Voxy draw.
-        if (worldRenderer != oldWorldRenderer
-            && com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
-            com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
-                "[SEAMLESS-VOXY] Suspended a stale Voxy render system on the dest renderer of {} "
-                    + "before the portal pass (secondary LOD leak guard)",
-                newDimension.identifier());
+        if (worldRenderer != oldWorldRenderer) {
+            // FLAT PORTALS (SpecialFlatPortalShape, e.g. end-portal-style doors lying in a plane):
+            // their aperture projection degenerates from many viewpoints (the window is thin/edge-on),
+            // the aperture stamp is routinely skipped and the dest content falls back to a full-screen
+            // draw -- with destination LOD enabled that paints the other dimension's LOD across the
+            // whole view instead of inside the portal. Suspend there instead of enabling LOD.
+            boolean flatPortal = false;
+            double flatApertureDot = 0.0;
+            try {
+                var flatRenderingPortal = PortalRendering.getRenderingPortal();
+                flatPortal = flatRenderingPortal.getPortalShape()
+                    instanceof qouteall.imm_ptl.core.portal.shape.SpecialFlatPortalShape;
+                if (flatPortal) {
+                    // How squarely the view goes through the portal PLANE (1 = perpendicular).
+                    // The aperture stamp's mesh degenerates only at grazing angles; a steep view
+                    // through a floor/ceiling hatch stamps correctly (the IS5-SEAM census shows
+                    // meshNull=false at these angles), so LOD stays confined to the window.
+                    net.minecraft.world.phys.Vec3 aw = flatRenderingPortal.getAxisW();
+                    net.minecraft.world.phys.Vec3 ah = flatRenderingPortal.getAxisH();
+                    double nx = aw.y * ah.z - aw.z * ah.y;
+                    double ny = aw.z * ah.x - aw.x * ah.z;
+                    double nz = aw.x * ah.y - aw.y * ah.x;
+                    double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nl > 1.0E-5) {
+                        org.joml.Vector3fc fwd = qouteall.imm_ptl.core.render.context_management
+                            .RenderStates.originalCamera.forwardVector();
+                        flatApertureDot = Math.abs((nx * fwd.x() + ny * fwd.y() + nz * fwd.z()) / nl);
+                    }
+                }
+            }
+            catch (Throwable ignored) {
+                // no portal layer on the stack or an unreadable shape -- treat as upright (default).
+            }
+            // FLAT PORTALS: suspension was the old blanket rule ("the aperture cannot confine it").
+            // It CAN confine a steep view: keep destination LOD when the view passes squarely
+            // through the plane (dot >= 0.5) and suspend only at grazing angles, where the stamp
+            // mesh degenerates and the dest content falls back to a full-screen draw.
+            if (flatPortal && flatApertureDot < 0.5) {
+                if (com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
+                    com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
+                        "[SEAMLESS-VOXY] Suspended Voxy on the dest renderer of a FLAT portal {} "
+                            + "(grazing view dot={}: the aperture cannot confine it)",
+                        newDimension.identifier(), String.format("%.2f", flatApertureDot));
+                }
+            }
+            else if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+                // ROUND 7 OPT: only the OUTERMOST portal layer gets destination LOD. A portal
+                // rendered inside another portal is a rare, tiny, heavily-clipped view; paying a
+                // second full LOD traversal for it is not worth it (the nested layer's dest render
+                // would otherwise also keep its own dest system alive).
+                if (PortalRendering.getPortalLayer() <= 1) {
+                    com.warwa.seamlessportals.compat.VoxyCompat.noteDestPass(worldRenderer, newWorld);
+                }
+            }
+            else if (com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
+                com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
+                    "[SEAMLESS-VOXY] Suspended a stale Voxy render system on the dest renderer of {} "
+                        + "before the portal pass (secondary LOD leak guard)",
+                    newDimension.identifier());
+            }
         }
         // TP-XDIM census: client.level is the DEST from here until the restore below — the ONLY
         // window in which the dest render's iris state is observable. Every read taken outside it
@@ -672,7 +726,46 @@ public class MyGameRenderer {
         // per dimension. Same-dim passes use the MAIN renderer and are skipped. With the feature
         // disabled the old leak guard (suspend any stale dest system) still applies.
         if (worldRenderer != oldWorldRenderer) {
-            if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
+            // FLAT PORTALS (SpecialFlatPortalShape, e.g. end-portal-style doors lying in a plane):
+            // their aperture projection degenerates from many viewpoints (the window is thin/edge-on),
+            // the aperture stamp is routinely skipped and the dest content falls back to a full-screen
+            // draw -- with destination LOD enabled that paints the other dimension's LOD across the
+            // whole view instead of inside the portal. Suspend there instead of enabling LOD.
+            boolean flatPortal = false;
+            double flatApertureDot = 0.0;
+            try {
+                var flatRenderingPortal = PortalRendering.getRenderingPortal();
+                flatPortal = flatRenderingPortal.getPortalShape()
+                    instanceof qouteall.imm_ptl.core.portal.shape.SpecialFlatPortalShape;
+                if (flatPortal) {
+                    // Squareness of the view through the portal PLANE (1 = perpendicular) -- see
+                    // the decomposed sibling's note: the stamp mesh only degenerates at grazing
+                    // angles, so a steep view through a hatch keeps its LOD confined to the window.
+                    net.minecraft.world.phys.Vec3 aw = flatRenderingPortal.getAxisW();
+                    net.minecraft.world.phys.Vec3 ah = flatRenderingPortal.getAxisH();
+                    double nx = aw.y * ah.z - aw.z * ah.y;
+                    double ny = aw.z * ah.x - aw.x * ah.z;
+                    double nz = aw.x * ah.y - aw.y * ah.x;
+                    double nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nl > 1.0E-5) {
+                        org.joml.Vector3fc fwd = qouteall.imm_ptl.core.render.context_management
+                            .RenderStates.originalCamera.forwardVector();
+                        flatApertureDot = Math.abs((nx * fwd.x() + ny * fwd.y() + nz * fwd.z()) / nl);
+                    }
+                }
+            }
+            catch (Throwable ignored) {
+                // no portal layer on the stack or an unreadable shape -- treat as upright (default).
+            }
+            if (flatPortal && flatApertureDot < 0.5) {
+                if (com.warwa.seamlessportals.compat.VoxyCompat.suspendForDestPass(worldRenderer)) {
+                    com.warwa.seamlessportals.SeamlessPortalsConstants.LOGGER.info(
+                        "[SEAMLESS-VOXY] Suspended Voxy on the dest renderer of a FLAT portal {} "
+                            + "(grazing view dot={}: the aperture cannot confine it)",
+                        newDimension.identifier(), String.format("%.2f", flatApertureDot));
+                }
+            }
+            else if (com.warwa.seamlessportals.compat.VoxyCompat.destLodEnabled()) {
                 // ROUND 7 OPT: only the OUTERMOST portal layer gets destination LOD. A portal
                 // rendered inside another portal is a rare, tiny, heavily-clipped view; paying a
                 // second full LOD traversal for it is not worth it (the nested layer's dest render
@@ -765,9 +858,41 @@ public class MyGameRenderer {
             long dpT0 = System.nanoTime();
             destPassBracketDepth++;
             try {
-                SecondaryWorldRenderCore.renderDestWorldFullPipeline(
-                    newWorld, worldRenderer, newCamera, renderDistance,
-                    oldWorld, oldCamera);
+                // 2026-12-12 — PORTAL-DESTINATION PIPELINE ISOLATION (the twilight<->overworld-only
+                // ghost, user-confirmed discriminator: vanilla dimension pairs are clean). Iris maps
+                // dimensions with an overworld skybox (Twilight Forest) onto the OVERWORLD pipeline,
+                // so this nested destination render would share the MAIN view's pipeline instance
+                // and render targets: destination content (LOD/fog/history) could then appear in the
+                // player's own view. Vanilla pairs (nether/end) have their own instances and never
+                // leak. When the destination resolves to the SAME pipeline id as the main level,
+                // route this render onto a dedicated portal-destination instance: the destination
+                // writes its own targets and the main frame's targets are never touched. Cleared in
+                // the finally so the main frame keeps resolving normally.
+                net.irisshaders.iris.pipeline.PipelineManager portalPm = null;
+                net.irisshaders.iris.shaderpack.materialmap.NamespacedId portalDest = null;
+                try {
+                    net.irisshaders.iris.shaderpack.materialmap.NamespacedId destId =
+                        net.irisshaders.iris.Iris.getDimensionIdForLevel(newWorld);
+                    net.irisshaders.iris.shaderpack.materialmap.NamespacedId mainId =
+                        net.irisshaders.iris.Iris.getDimensionIdForLevel(oldWorld);
+                    if (destId.equals(mainId)) {
+                        portalPm = net.irisshaders.iris.Iris.getPipelineManager();
+                        portalPm.setPortalDestination(destId);
+                        portalDest = destId;
+                    }
+                }
+                catch (Throwable ignored) {
+                    // Iris absent / API moved -- fall back to the pre-fix shared-pipeline behavior.
+                }
+                try {
+                    SecondaryWorldRenderCore.renderDestWorldFullPipeline(
+                        newWorld, worldRenderer, newCamera, renderDistance,
+                        oldWorld, oldCamera);
+                } finally {
+                    if (portalPm != null) {
+                        portalPm.setPortalDestination(null);
+                    }
+                }
             } finally {
                 destPassBracketDepth--;
                 if (destPassBracketDepth == 0) {
